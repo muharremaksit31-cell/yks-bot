@@ -1,64 +1,73 @@
 import telebot
 import os
-import random
 import time
-from datetime import datetime
+import requests
+import xml.etree.ElementTree as ET
 from threading import Thread
 
-# Bot Token ve Paylaşım Yapılacak Kanalın Kullanıcı Adı (Örn: @ykskanaliniz)
+# Bot Token ve Kanal Kullanıcı Adı (Render'dan girilecek)
 API_TOKEN = os.environ.get('TOKEN')
-KANAL_USERNAME = os.environ.get('KANAL_ID') # Kanalın @ kullanıcı adını Render'a gireceğiz
+KANAL_KULLANICI_ADI = os.environ.get('KANAL_ID')
 bot = telebot.TeleBot(API_TOKEN)
 
-# YKS Tarihi (Her gün sayaç hesaplaması için)
-YKS_DATE = datetime(2027, 6, 13, 10, 0, 0)
+# Türkiye ve Dünya gündemi için en temiz RSS haber kaynaklarından biri
+RSS_URL = "https://www.cumhuriyet.com.tr/rss/son-dakika"
 
-def otomatik_paylasim_dongusu():
-    """Sen Telegram'ı silsen bile bu fonksiyon her gün kanala otomatik içerik atar."""
-    taktikler = [
-        "💡 **Türkçe Paragraf Taktiği:** Her gün düzenli 20 paragraf çözmeyi rutine bağla reis. Dil bilgisinde ek-kök ayrımına dikkat et!",
-        "💡 **Kimya - Mol Kavramı:** Mol sorularında her zaman verilen kütleyi, hacmi veya tanecik sayısını önce 'Mol Sayısına (n)' çevirerek yola çık reis.",
-        "💡 **Matematik Problemleri:** Soruyu denkleme dökmeden önce senden tam olarak ne istediğini iyi anla, acele edip işlem hatası yapma.",
-        "💡 **Biyoloji Soru Taktiği:** Kalıtım ve hücre bölünmeleri konularında şematik çizimler yaparsan hata payın sıfıra iner reis.",
-        "💡 **Genel Deneme Taktiği:** Çözemediğin sorunun üzerinde 5 dakikadan fazla inatlaşma, turlama taktiğini kullanıp hemen geç!"
-    ]
-    
-    sozler = [
-        "💪 *'Zorluklar, başarının değerini artıran süslerdir.'* Bas gaza reis, pes etmek yok!",
-        "🔥 Bugün döktüğün her damla alın teri, sınav günü sana net olarak geri dönecek.",
-        "🚀 Hedefindeki o üniversitenin kapısından girdiğini hayal et. O ana değer reis!",
-        "👑 Şampiyonlar salonlarda yetişmez. Şampiyonlar içlerinde besledikleri bir tutku, bir hayal ve bir amaçla yetişirler."
-    ]
+# Aynı haberi tekrar paylaşıp akışı bozmasın diye hafıza listesi
+paylasilan_haberler = set()
 
+def haber_yakala_ve_firlat():
+    global paylasilan_haberler
     while True:
         try:
-            now = datetime.now()
-            # Sayaç hesaplama
-            if YKS_DATE > now:
-                diff = YKS_DATE - now
-                sayac_metni = f"⏱ **YKS'ye Kalan Süre:**\n\n📌 **{diff.days} gün** kaldı reis!\n\nZaman akıyor, her gün bir net daha koparmaya bak!"
-            else:
-                sayac_metni = "Sınav zamanı geldi çattı reis! Başarılar!"
-
-            # Paylaşılacak mesajı harmanla
-            mesaj = f"{sayac_metni}\n\n✨ **Günün YKS Taktiği:**\n{random.choice(taktikler)}\n\n🔥 **Günün Motivasyonu:**\n{random.choice(sozler)}"
-            
-            # Kanala mesajı fırlat
-            bot.send_message(KANAL_USERNAME, mesaj, parse_mode='Markdown')
-            
-            # Her 24 saatte bir paylaşım yapması için bekleme süresi (86400 saniye)
-            time.sleep(86400)
-            
+            response = requests.get(RSS_URL, timeout=10)
+            if response.status_code == 200:
+                root = ET.fromstring(response.content)
+                
+                # En sıcak gelişmeyi ilk yakalamak için haberleri tersten tarıyoruz
+                items = root.findall('.//item')
+                for item in reversed(items):
+                    baslik = item.find('title').text if item.find('title') is not None else ""
+                    link = item.find('link').text if item.find('link') is not None else ""
+                    acıklama = item.find('description').text if item.find('description') is not None else ""
+                    
+                    if link and link not in paylasilan_haberler:
+                        
+                        # Haberin fotoğrafını RSS etiketlerinden çekiyoruz
+                        foto_url = None
+                        enclosure = item.find('enclosure')
+                        if enclosure is not None:
+                            foto_url = enclosure.get('url')
+                        
+                        # HTML temizliği ve gönderdiğin örnekteki gibi temiz metin şablonu
+                        temiz_acıklama = acıklama.replace("<p>", "").replace("</p>", "").strip()[:300]
+                        
+                        # Tam olarak senin attığın fotoğraftaki o jilet gibi duran şablon:
+                        mesaj_metni = f"🔴 **{baslik}**\n\n{temiz_acıklama}\n\n👉 **Detaylar:** {link}"
+                        
+                        # Fotoğrafı varsa fotoğraflı, yoksa sadece metin fırlatır
+                        if foto_url:
+                            bot.send_photo(KANAL_KULLANICI_ADI, foto_url, caption=mesaj_metni, parse_mode='Markdown')
+                        else:
+                            bot.send_message(KANAL_KULLANICI_ADI, mesaj_metni, parse_mode='Markdown')
+                        
+                        paylasilan_haberler.add(link)
+                        
+                        # Kanala arka arkaya yığılma olmasın diye haberler arası 45 saniye bekle
+                        time.sleep(45)
+                        
         except Exception as e:
-            print(f"Hata oluştu ama bot durmadı, tekrar deniyor: {e}")
-            time.sleep(60)
+            print(f"Haber çekilirken bir hata oluştu: {e}")
+            
+        # Yeni son dakika haberi düşmüş mü diye her 3 akadakada bir sistemi tara
+        time.sleep(180)
 
-# Arka planda otomatik paylaşım döngüsünü başlat
-Thread(target=otomatik_paylasim_dongusu, daemon=True).start()
+# Arka planda sistemi tetikle
+Thread(target=haber_yakala_ve_firlat, daemon=True).start()
 
-# Botu canlı tut
+# Botu 7/24 kesintisiz uyanık tut
 while True:
     try:
         bot.polling(none_stop=True)
-    except Exception:
+    except Exception as e:
         time.sleep(15)
